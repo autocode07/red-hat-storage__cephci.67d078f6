@@ -1,0 +1,13 @@
+*~
+.*.sw[nmop]
+*.pyc
+.tox
+__pycache__
+rerun
+ven*
+*egg*
+.idea
+*.iml
+config.yaml
+.vscode
+*.bak
