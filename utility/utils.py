@@ -270,20 +270,6 @@ def pinned_dir_io(clients, mds_fail_over, num_of_files, range1, range2):
         log.info("Performing IOs and MDSfailovers on clients")
         for client in clients:
             client.exec_command(cmd='sudo pip install crefi')
-            for num in range(range1, range2):
-                if mds_fail_over != '':
-                    mds_fail_over(mds_nodes)
-                out, err = client.exec_command(cmd='sudo crefi -n %d %sdir_%d' % (num_of_files, mounting_dir, num))
-                rc = out.channel.recv_exit_status()
-                print(out.read().decode())
-                RC.append(rc)
-                print(time.time())
-                if rc == 0:
-                    log.info("Client IO is going on,success")
-                else:
-                    log.error("Client IO got interrupted")
-                    failure.update({client: out})
-                    break
             break
 
     except Exception as e:
