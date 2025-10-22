@@ -273,7 +273,7 @@ def pinned_dir_io(clients, mds_fail_over, num_of_files, range1, range2):
             for num in range(range1, range2):
                 if mds_fail_over != '':
                     mds_fail_over(mds_nodes)
-                out, err = client.exec_command(cmd='sudo crefi -n %d %sdir_%d' % (num_of_files, mounting_dir, num))
+                out, err = client.exec_command(cmd=(num_of_files, mounting_dir, num) % 'sudo crefi -n %d %sdir_%d')
                 rc = out.channel.recv_exit_status()
                 print(out.read().decode())
                 RC.append(rc)
