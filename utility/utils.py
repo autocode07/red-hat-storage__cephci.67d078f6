@@ -535,7 +535,8 @@ def custom_ceph_config(suite_config, custom_config, custom_config_file):
     return full_custom_config
 
 
-def email_results(results_list, run_id, trigger_user, run_dir, suite_run_time, send_to_cephci=False):
+def email_results(results_list, run_id, trigger_user, run_dir,
+    suite_run_time, send_to_cephci=False):
     """
     Email results of test run to QE
 
@@ -553,72 +554,144 @@ def email_results(results_list, run_id, trigger_user, run_dir, suite_run_time, s
     Returns: None
 
     """
-    cfg = get_cephci_config().get('email')
-    if not cfg:
-        return
-    sender = "cephci@redhat.com"
-    recipients = []
-    address = cfg.get('address')
-
-    if cfg and address:
-        recipients = re.split(r",\s*", cfg['address'])
-    if address.count("@") != len(recipients):
-        log.warning("No email address configured in ~/.cephci.yaml."
-                    "Or please specify in this format eg., address: email1, email2.......emailn"
-                    "Please configure if you would like to receive run result emails.")
-
-    if send_to_cephci:
-        recipients.append(sender)
-        recipients = list(set(recipients))
-
-    if recipients:
-        run_name = "cephci-run-{id}".format(id=run_id)
-        log_link = "http://magna002.ceph.redhat.com/cephci-jenkins/{run}/".format(run=run_name)
-
-        msg = MIMEMultipart('alternative')
+    try:
+        # Get configuration
+        cfg = get_cephci_config()
+        email_config = cfg.get('email')
+        
+        # If no email config, this is a no-op
+        if not email_config:
+            log.info("No email configuration found in ~/.cephci.yaml, skipping email")
+            return
+            
+        # Extract email settings
+        smtp_server = email_config.get('smtp-server', 'localhost')
+        smtp_port = email_config.get('smtp-port', 587)
+        sender_email = email_config.get('sender')
+        sender_password = email_config.get('password')
+        recipient_email = email_config.get('address')
+        
+        if not sender_email or not recipient_email:
+            log.error("Email sender or recipient not configured properly")
+            return
+            
+        # Determine overall run status
         run_status = get_run_status(results_list)
-        msg['Subject'] = "[{run_status}] {suite} {compose} {run}".format(run=run_name,
-                                                                         suite=results_list[0]['suite-name'],
-                                                                         compose=results_list[0]['compose-id'],
-                                                                         run_status=run_status)
-        msg['From'] = sender
-        msg['To'] = ", ".join(recipients)
-
-        project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        template_dir = os.path.join(project_dir, 'templates')
-
-        env = Environment(
-            loader=FileSystemLoader(template_dir),
-            autoescape=select_autoescape(['html', 'xml'])
-        )
-        template = env.get_template('result-email-template.html')
-
-        html = template.render(run_name=run_name,
-                               log_link=log_link,
-                               test_results=results_list,
-                               suite_run_time=suite_run_time,
-                               trigger_user=trigger_user)
-
-        part1 = MIMEText(html, 'html')
-        msg.attach(part1)
-        text_file = open("result.html", "wt")
-        text_file.write(html)
-        text_file.close()
-        shutil.copy('result.html', run_dir)
-        # result properties file and summary html log for injecting vars in jenkins jobs , gitlab JJB to parse
-        subprocess.call('echo run_status="{}" > result.props'.format(run_status), shell=True)
-        subprocess.call('echo compose="{}" >> result.props'.format(results_list[0]['compose-id']), shell=True)
-        subprocess.call('echo suite="{}" >> result.props'.format(results_list[0]['suite-name']), shell=True)
-
+        
+        # Create email content
+        subject = f"CephCI Test Results - Run {run_id} - {run_status}"
+        
+        # Count passed/failed tests
+        passed_count = len([tc for tc in results_list if tc.get('status') == 'Passed'])
+        failed_count = len([tc for tc in results_list if tc.get('status') == 'Failed'])
+        total_count = len(results_list)
+        
+        # Create HTML body
+        html_body = f"""
+        <html>
+        <head>
+            <style>
+                body {{ font-family: Arial, sans-serif; }}
+                .header {{ background-color: #f0f0f0; padding: 10px; }}
+                .pass {{ color: green; }}
+                .fail {{ color: red; }}
+                table {{ border-collapse: collapse; width: 100%; }}
+                th, td {{ border: 1px solid #ddd; padding: 8px; text-align: left; }}
+                th {{ background-color: #f2f2f2; }}
+            </style>
+        </head>
+        <body>
+            <div class="header">
+                <h2>CephCI Test Run Results</h2>
+            </div>
+            
+            <h3>Run Summary</h3>
+            <ul>
+                <li><strong>Run ID:</strong> {run_id}</li>
+                <li><strong>Triggered by:</strong> {trigger_user}</li>
+                <li><strong>Total Duration:</strong> {suite_run_time}</li>
+                <li><strong>Overall Status:</strong> <span class="{'pass' if run_status == 'PASSED' else 'fail'}">{run_status}</span></li>
+                <li><strong>Tests Passed:</strong> <span class="pass">{passed_count}</span></li>
+                <li><strong>Tests Failed:</strong> <span class="fail">{failed_count}</span></li>
+                <li><strong>Total Tests:</strong> {total_count}</li>
+            </ul>
+            
+            <h3>Test Results</h3>
+            <table>
+                <tr>
+                    <th>Test Case</th>
+                    <th>Status</th>
+                    <th>Duration</th>
+                </tr>
+        """
+        
+        for test_case in results_list:
+            test_name = test_case.get('test', 'Unknown')
+            status = test_case.get('status', 'Unknown')
+            duration = test_case.get('duration', 'N/A')
+            status_class = 'pass' if status == 'Passed' else 'fail'
+            
+            html_body += f"""
+                <tr>
+                    <td>{test_name}</td>
+                    <td><span class="{status_class}">{status}</span></td>
+                    <td>{duration}</td>
+                </tr>
+            """
+            
+        # Add log directory info if available
+        if run_dir:
+            run_dir_name = os.path.basename(run_dir)
+            log_url = f"http://magna002.ceph.redhat.com/cephci-jenkins/{run_dir_name}/"
+            html_body += f"""
+            </table>
+            
+            <h3>Logs</h3>
+            <p>Test logs are available at: <a href="{log_url}">{log_url}</a></p>
+            """
+        else:
+            html_body += "</table>"
+            
+        html_body += """
+        </body>
+        </html>
+        """
+        
+        # Create message
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = subject
+        msg['From'] = sender_email
+        msg['To'] = recipient_email
+        
+        # Add cephci@redhat.com if requested
+        if send_to_cephci:
+            msg['Cc'] = 'cephci@redhat.com'
+        
+        # Attach HTML content
+        html_part = MIMEText(html_body, 'html')
+        msg.attach(html_part)
+        
+        # Send email
         try:
-            s = smtplib.SMTP('localhost')
-            s.sendmail(sender, recipients, msg.as_string())
-            s.quit()
-            log.info("Results have been emailed to {recipients}".format(recipients=recipients))
-
+            server = smtplib.SMTP(smtp_server, smtp_port)
+            if sender_password:
+                server.starttls()
+                server.login(sender_email, sender_password)
+            
+            recipients = [recipient_email]
+            if send_to_cephci:
+                recipients.append('cephci@redhat.com')
+                
+            server.sendmail(sender_email, recipients, msg.as_string())
+            server.quit()
+            
+            log.info(f"Email sent successfully to {', '.join(recipients)}")
+            
         except Exception as e:
-            print("\n")
-            log.exception(e)
+            log.error(f"Failed to send email: {e}")
+            
+    except Exception as e:
+        log.error(f"Error in email_results: {e}")
 
 
 def get_cephci_config():
